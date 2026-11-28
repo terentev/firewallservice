@@ -6,6 +6,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -14,7 +15,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -27,6 +30,8 @@ public final class AllowFrom {
     private static final Pattern ADDRESS = Pattern.compile("[0-9A-Fa-f:.]{1,45}");
     private static final Pattern IPV4 = Pattern.compile("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}");
     private static final int MAX_INPUT_BYTES = 45 + 64 + 2;
+    private static final long UFW_CLEANUP_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private static final long UFW_ADD_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
 
     public static void main(String[] args) {
         if (args.length != 0) {
@@ -66,24 +71,79 @@ public final class AllowFrom {
                 return 75;
             }
 
+            String ip = lines[0];
             String name = lines[1];
-            String comment = "firewallservice " + nameHashPrefix(name) + " " + name + " "
-                    + Instant.now().truncatedTo(ChronoUnit.SECONDS);
-            Process process = new ProcessBuilder(ufw.toString(), "allow", "from", lines[0], "comment", comment)
-                    .redirectInput(new File("/dev/null"))
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.INHERIT)
-                    .start();
+            String prefix = "firewallservice " + nameHashPrefix(name) + " " + name;
             try {
-                if (!process.waitFor(15, TimeUnit.SECONDS)) {
-                    process.destroyForcibly().waitFor(1, TimeUnit.SECONDS);
-                    throw new IOException("Timed out waiting for ufw");
+                deletePreviousRules(ufw, ip, prefix);
+            } catch (IOException e) {
+                System.err.println("UFW rule cleanup failed: " + e.getMessage());
+            }
+            String comment = prefix + " " + Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            long addDeadline = System.nanoTime() + UFW_ADD_TIMEOUT_NANOS;
+            return runUfw(ufw, addDeadline, ProcessBuilder.Redirect.DISCARD,
+                    "allow", "from", ip, "comment", comment) ? 0 : 1;
+        }
+    }
+
+    private static void deletePreviousRules(Path ufw, String ip, String prefix)
+            throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + UFW_CLEANUP_TIMEOUT_NANOS;
+        Pattern managedRule = Pattern.compile("ufw allow from (" + ADDRESS.pattern() + ") comment '("
+                + Pattern.quote(prefix) + "(?: [^']*)?)'");
+        InetAddress currentAddress = InetAddress.ofLiteral(ip);
+        boolean ipv6 = ip.indexOf(':') >= 0;
+        Path rules = Files.createTempFile("firewallservice-", ".rules");
+        try {
+            if (!runUfw(ufw, deadline, ProcessBuilder.Redirect.to(rules.toFile()), "show", "added")) {
+                throw new IOException("ufw show added failed");
+            }
+            try (var reader = Files.newBufferedReader(rules)) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    var match = managedRule.matcher(line);
+                    if (!match.matches() || !isNumericAddress(match.group(1))) {
+                        continue;
+                    }
+                    String previousIp = match.group(1);
+                    if (ipv6 == (previousIp.indexOf(':') >= 0)
+                            && currentAddress.equals(InetAddress.ofLiteral(previousIp))) {
+                        continue;
+                    }
+                    if (!runUfw(ufw, deadline, ProcessBuilder.Redirect.DISCARD,
+                            "--force", "delete", "allow", "from", previousIp, "comment", match.group(2))) {
+                        System.err.println("Could not delete old UFW rule from " + previousIp);
+                    }
                 }
-                return process.exitValue() == 0 ? 0 : 1;
-            } finally {
-                if (process.isAlive()) {
-                    process.destroyForcibly();
-                }
+            }
+        } finally {
+            Files.deleteIfExists(rules);
+        }
+    }
+
+    private static boolean runUfw(Path ufw, long deadline, ProcessBuilder.Redirect output, String... arguments)
+            throws IOException, InterruptedException {
+        if (deadline - System.nanoTime() <= 0) {
+            throw new IOException("Timed out updating ufw rules");
+        }
+        var command = new ArrayList<String>();
+        command.add(ufw.toString());
+        command.addAll(List.of(arguments));
+        var builder = new ProcessBuilder(command)
+                .redirectInput(new File("/dev/null"))
+                .redirectOutput(output)
+                .redirectError(ProcessBuilder.Redirect.INHERIT);
+        builder.environment().put("LC_ALL", "C.UTF-8");
+        Process process = builder.start();
+        try {
+            if (!process.waitFor(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                process.destroyForcibly().waitFor(1, TimeUnit.SECONDS);
+                throw new IOException("Timed out updating ufw rules");
+            }
+            return process.exitValue() == 0;
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
             }
         }
     }

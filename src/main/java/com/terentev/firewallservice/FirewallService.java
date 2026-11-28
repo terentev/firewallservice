@@ -286,7 +286,7 @@ public final class FirewallService {
             try (var input = process.getOutputStream()) {
                 input.write((clientIp + "\n" + name + "\n").getBytes(StandardCharsets.US_ASCII));
             }
-            if (!process.waitFor(20, TimeUnit.SECONDS)) {
+            if (!process.waitFor(25, TimeUnit.SECONDS)) {
                 throw new IOException("Timed out waiting for the UFW helper");
             }
             return process.exitValue();
