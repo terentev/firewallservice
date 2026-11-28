@@ -11,12 +11,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -73,7 +70,7 @@ public final class AllowFrom {
 
             String ip = lines[0];
             String name = lines[1];
-            String prefix = "firewallservice " + nameHashPrefix(name) + " " + name;
+            String prefix = "firewallservice " + name;
             try {
                 deletePreviousRules(ufw, ip, prefix);
             } catch (IOException e) {
@@ -90,7 +87,7 @@ public final class AllowFrom {
             throws IOException, InterruptedException {
         long deadline = System.nanoTime() + UFW_CLEANUP_TIMEOUT_NANOS;
         Pattern managedRule = Pattern.compile("ufw allow from (" + ADDRESS.pattern() + ") comment '("
-                + Pattern.quote(prefix) + "(?: [^']*)?)'");
+                + Pattern.quote(prefix) + "(?: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?)'");
         InetAddress currentAddress = InetAddress.ofLiteral(ip);
         boolean ipv6 = ip.indexOf(':') >= 0;
         Path rules = Files.createTempFile("firewallservice-", ".rules");
@@ -145,15 +142,6 @@ public final class AllowFrom {
             if (process.isAlive()) {
                 process.destroyForcibly();
             }
-        }
-    }
-
-    private static String nameHashPrefix(String name) throws IOException {
-        try {
-            byte[] digest = MessageDigest.getInstance("MD5").digest(name.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest, 0, 5);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IOException("MD5 is unavailable", e);
         }
     }
 
