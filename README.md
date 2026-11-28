@@ -10,7 +10,7 @@ cd firewallservice
 sudo ./install.sh
 ```
 
-Для клонирования приватного репозитория используйте свою учётную запись GitHub или ключ с правом чтения. Установщик ставит зависимости, собирает Maven-проект, устанавливает и запускает `firewallservice.service` с автозапуском при загрузке. Java также формирует конфигурацию nginx и запускает UFW через отдельный класс с ограниченным правилом `sudo`. При первой установке скрипт создаёт `/usr/local/etc/firewallservice/config.json` со случайным токеном nginx и случайным паролем для пользователя по умолчанию. Для обновления выполните `git pull --ff-only` и `sudo ./install.sh`. Повторная установка использует существующий `config.json`.
+Для клонирования приватного репозитория используйте свою учётную запись GitHub или ключ с правом чтения. Установщик ставит зависимости, собирает Maven-проект, устанавливает и запускает `firewallservice.service` с автозапуском при загрузке. Java также формирует конфигурацию nginx и запускает UFW через отдельный класс с ограниченным правилом `sudo`. При первой установке скрипт создаёт `/usr/local/etc/firewallservice/config.json` со случайным токеном nginx и случайным паролем для пользователя по умолчанию.
 
 ```sh
 sudoedit /usr/local/etc/firewallservice/config.json
@@ -26,6 +26,31 @@ sudoedit /usr/local/etc/firewallservice/config.json
     "mark": "REPLACE_WITH_ANOTHER_RANDOM_PASSWORD"
   }
 }
+```
+
+## Обновление на ST
+
+Выполните на ST из каталога существующего клона `firewallservice`.
+
+```sh
+git pull --ff-only origin main && sudo ./install.sh
+```
+
+Установщик соберёт новую версию, перезапустит сервис и сохранит существующий `/usr/local/etc/firewallservice/config.json`.
+
+Проверьте версию и состояние сервиса.
+
+```sh
+git log -1 --oneline
+sudo systemctl status firewallservice --no-pager
+```
+
+Если `git pull --ff-only` отказался обновлять клон из-за переписанной истории `main`, клонируйте репозиторий в новый каталог. Выполните эти команды из родительского каталога `firewallservice`.
+
+```sh
+git clone https://github.com/terentev/firewallservice.git firewallservice-new
+cd firewallservice-new
+sudo ./install.sh
 ```
 
 ## Удаление со ST
