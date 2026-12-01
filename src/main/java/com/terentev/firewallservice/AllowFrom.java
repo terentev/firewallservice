@@ -141,7 +141,7 @@ public final class AllowFrom {
     private static RuleUpdate findRules(Path ufw, String ip, String prefix, long deadline)
             throws IOException, InterruptedException {
         Pattern managedComment = Pattern.compile(Pattern.quote(prefix)
-                + "(?: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?");
+                + " [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z");
         InetAddress currentAddress = InetAddress.ofLiteral(ip);
         boolean ipv6 = ip.indexOf(':') >= 0;
         Path rules = Files.createTempFile("firewallservice-", ".rules");
