@@ -26,9 +26,15 @@ public final class AllowFrom {
     static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]{1,64}");
     private static final Pattern ADDRESS = Pattern.compile("[0-9A-Fa-f:.]{1,45}");
     private static final Pattern IPV4 = Pattern.compile("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}");
+    private static final Pattern HOST_ALLOW_RULE = Pattern.compile("ufw allow from (" + ADDRESS.pattern()
+            + ")(?: comment '([^']*)')?");
     private static final int MAX_INPUT_BYTES = 45 + 64 + 2;
     private static final long UFW_CLEANUP_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5);
     private static final long UFW_ADD_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(15);
+
+    private record AllowRule(String ip, String comment) {}
+
+    private record RuleUpdate(boolean hasCurrentIp, boolean hasCurrentIpForName, List<AllowRule> previousRules) {}
 
     public static void main(String[] args) {
         if (args.length != 0) {
@@ -71,23 +77,46 @@ public final class AllowFrom {
             String ip = lines[0];
             String name = lines[1];
             String prefix = "firewallservice " + name;
+            long readDeadline = System.nanoTime() + UFW_CLEANUP_TIMEOUT_NANOS;
+            RuleUpdate update;
             try {
-                deletePreviousRules(ufw, ip, prefix);
+                update = findRules(ufw, ip, prefix, readDeadline);
+            } catch (IOException e) {
+                System.err.println("Could not read UFW rules: " + e.getMessage());
+                return 1;
+            }
+
+            boolean alreadyAllowed = name.contains("router") ? update.hasCurrentIpForName() : update.hasCurrentIp();
+            if (alreadyAllowed) {
+                return 0;
+            }
+
+            String comment = prefix + " " + Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            long addDeadline = System.nanoTime() + UFW_ADD_TIMEOUT_NANOS;
+            if (!runUfw(ufw, addDeadline, ProcessBuilder.Redirect.DISCARD,
+                    "allow", "from", ip, "comment", comment)) {
+                return 1;
+            }
+
+            long cleanupDeadline = readDeadline + UFW_ADD_TIMEOUT_NANOS;
+            try {
+                for (AllowRule rule : update.previousRules()) {
+                    if (!runUfw(ufw, cleanupDeadline, ProcessBuilder.Redirect.DISCARD,
+                            "--force", "delete", "allow", "from", rule.ip(), "comment", rule.comment())) {
+                        System.err.println("Could not delete old UFW rule from " + rule.ip());
+                    }
+                }
             } catch (IOException e) {
                 System.err.println("UFW rule cleanup failed: " + e.getMessage());
             }
-            String comment = prefix + " " + Instant.now().truncatedTo(ChronoUnit.SECONDS);
-            long addDeadline = System.nanoTime() + UFW_ADD_TIMEOUT_NANOS;
-            return runUfw(ufw, addDeadline, ProcessBuilder.Redirect.DISCARD,
-                    "allow", "from", ip, "comment", comment) ? 0 : 1;
+            return 0;
         }
     }
 
-    private static void deletePreviousRules(Path ufw, String ip, String prefix)
+    private static RuleUpdate findRules(Path ufw, String ip, String prefix, long deadline)
             throws IOException, InterruptedException {
-        long deadline = System.nanoTime() + UFW_CLEANUP_TIMEOUT_NANOS;
-        Pattern managedRule = Pattern.compile("ufw allow from (" + ADDRESS.pattern() + ") comment '("
-                + Pattern.quote(prefix) + "(?: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?)'");
+        Pattern managedComment = Pattern.compile(Pattern.quote(prefix)
+                + "(?: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?");
         InetAddress currentAddress = InetAddress.ofLiteral(ip);
         boolean ipv6 = ip.indexOf(':') >= 0;
         Path rules = Files.createTempFile("firewallservice-", ".rules");
@@ -95,26 +124,35 @@ public final class AllowFrom {
             if (!runUfw(ufw, deadline, ProcessBuilder.Redirect.to(rules.toFile()), "show", "added")) {
                 throw new IOException("ufw show added failed");
             }
+            boolean hasCurrentIp = false;
+            boolean hasCurrentIpForName = false;
+            var previousRules = new ArrayList<AllowRule>();
             try (var reader = Files.newBufferedReader(rules)) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    var match = managedRule.matcher(line);
+                    var match = HOST_ALLOW_RULE.matcher(line);
                     if (!match.matches() || !isNumericAddress(match.group(1))) {
                         continue;
                     }
                     String previousIp = match.group(1);
+                    String comment = match.group(2);
+                    boolean belongsToName = comment != null && managedComment.matcher(comment).matches();
                     if (ipv6 == (previousIp.indexOf(':') >= 0)
                             && currentAddress.equals(InetAddress.ofLiteral(previousIp))) {
-                        continue;
-                    }
-                    if (!runUfw(ufw, deadline, ProcessBuilder.Redirect.DISCARD,
-                            "--force", "delete", "allow", "from", previousIp, "comment", match.group(2))) {
-                        System.err.println("Could not delete old UFW rule from " + previousIp);
+                        hasCurrentIp = true;
+                        hasCurrentIpForName |= belongsToName;
+                    } else if (belongsToName) {
+                        previousRules.add(new AllowRule(previousIp, comment));
                     }
                 }
             }
+            return new RuleUpdate(hasCurrentIp, hasCurrentIpForName, previousRules);
         } finally {
-            Files.deleteIfExists(rules);
+            try {
+                Files.deleteIfExists(rules);
+            } catch (IOException e) {
+                System.err.println("Could not delete temporary UFW rule listing: " + e.getMessage());
+            }
         }
     }
 
