@@ -86,32 +86,55 @@ public final class AllowFrom {
                 return 1;
             }
 
-            if (update.hasCurrentIpForName()) {
-                return 0;
-            }
-            if (!name.contains("router") && update.hasCurrentIp()) {
-                return 0;
-            }
-
-            String comment = prefix + " " + Instant.now().truncatedTo(ChronoUnit.SECONDS);
-            long addDeadline = System.nanoTime() + UFW_ADD_TIMEOUT_NANOS;
-            if (!runUfw(ufw, addDeadline, ProcessBuilder.Redirect.DISCARD,
-                    "allow", "from", ip, "comment", comment)) {
-                return 1;
-            }
-
             long cleanupDeadline = readDeadline + UFW_ADD_TIMEOUT_NANOS;
-            try {
-                for (AllowRule rule : update.previousRules()) {
-                    if (!runUfw(ufw, cleanupDeadline, ProcessBuilder.Redirect.DISCARD,
-                            "--force", "delete", "allow", "from", rule.ip(), "comment", rule.comment())) {
-                        System.err.println("Could not delete old UFW rule from " + rule.ip());
+            if (name.contains("router")) {
+                if (update.hasCurrentIpForName()) {
+                    deletePreviousRules(ufw, update.previousRules(), cleanupDeadline);
+                    return 0;
+                } else {
+                    if (!addRule(ufw, ip, prefix)) {
+                        return 1;
+                    }
+                    deletePreviousRules(ufw, update.previousRules(), cleanupDeadline);
+                }
+            } else {
+                if (update.hasCurrentIpForName()) {
+                    deletePreviousRules(ufw, update.previousRules(), cleanupDeadline);
+                    return 0;
+                } else {
+                    if (update.hasCurrentIp()) {
+                        deletePreviousRules(ufw, update.previousRules(), cleanupDeadline);
+                        return 0;
+                    } else {
+                        if (!addRule(ufw, ip, prefix)) {
+                            return 1;
+                        }
+                        deletePreviousRules(ufw, update.previousRules(), cleanupDeadline);
                     }
                 }
-            } catch (IOException e) {
-                System.err.println("UFW rule cleanup failed: " + e.getMessage());
             }
             return 0;
+        }
+    }
+
+    private static boolean addRule(Path ufw, String ip, String prefix) throws IOException, InterruptedException {
+        String comment = prefix + " " + Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        long addDeadline = System.nanoTime() + UFW_ADD_TIMEOUT_NANOS;
+        return runUfw(ufw, addDeadline, ProcessBuilder.Redirect.DISCARD,
+                "allow", "from", ip, "comment", comment);
+    }
+
+    private static void deletePreviousRules(Path ufw, List<AllowRule> rules, long deadline)
+            throws InterruptedException {
+        try {
+            for (AllowRule rule : rules) {
+                if (!runUfw(ufw, deadline, ProcessBuilder.Redirect.DISCARD,
+                        "--force", "delete", "allow", "from", rule.ip(), "comment", rule.comment())) {
+                    System.err.println("Could not delete old UFW rule from " + rule.ip());
+                }
+            }
+        } catch (IOException e) {
+            System.err.println("UFW rule cleanup failed: " + e.getMessage());
         }
     }
 
