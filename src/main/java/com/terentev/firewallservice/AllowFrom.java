@@ -86,8 +86,10 @@ public final class AllowFrom {
                 return 1;
             }
 
-            boolean alreadyAllowed = name.contains("router") ? update.hasCurrentIpForName() : update.hasCurrentIp();
-            if (alreadyAllowed) {
+            if (update.hasCurrentIpForName()) {
+                return 0;
+            }
+            if (!name.contains("router") && update.hasCurrentIp()) {
                 return 0;
             }
 
